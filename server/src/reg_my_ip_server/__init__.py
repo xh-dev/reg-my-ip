@@ -1,0 +1,1 @@
+from reg_my_ip_server._module_server import launch
