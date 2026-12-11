@@ -1,15 +1,15 @@
 
-# reg_my_ip
+# reg_my_ip_core
 
-## Execution
-Run through python interpreter:
-```shell
-python -m reg_my_ip -h
+Core library for `reg-my-ip`. It is consumed by the `cli` and `server` projects and is normally used as a library:
+
+```python
+from reg_my_ip_core import RegMyIP
 ```
 
-Run through python project script
+It can also be run through the python interpreter (development placeholder entry point):
 ```shell
-reg-my-ip -h
+python -m reg_my_ip_core
 ```
 ## Development
 The project requires `python` (3+ version) installed and `pip` ready for use on adding manage dependencies

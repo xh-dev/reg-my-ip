@@ -37,10 +37,10 @@ def exec():
     g_edit_desc.add_argument("description", help="The new description")
 
     parser_machines = subparsers.add_parser("machines", help="Manage machines")
-    parser_machines.add_argument("--group", "-g", help="Group name")
+    parser_machines.add_argument("--group", "-g", help="Group name", required=True)
     # Machine commands
     parser_machine = subparsers.add_parser("machine", help="Manage machine")
-    parser_machine.add_argument("--group", "-g", help="Group name")
+    parser_machine.add_argument("--group", "-g", help="Group name", required=True)
     parser_machine.add_argument("name", help="Machine name")
     machine_subparsers = parser_machine.add_subparsers(dest="action", required=True)
 
@@ -57,7 +57,7 @@ def exec():
 
 
     m_update_ip = machine_subparsers.add_parser("update-ip", help="Update a machine's IP address")
-    m_update_ip.add_argument("--ip", help="The new IP address")
+    m_update_ip.add_argument("--ip", help="The new IP address", required=True)
 
     m_add_tags = machine_subparsers.add_parser("add-tags", help="Add one or more tags to a machine")
     m_add_tags.add_argument("--tags", nargs='+', help="Tags to add", required=True)
@@ -69,11 +69,11 @@ def exec():
 
     # Applications commands
     parser_app = subparsers.add_parser("apps", help="Manage applications")
-    parser_app.add_argument("--group", "-g", help="Group name")
+    parser_app.add_argument("--group", "-g", help="Group name", required=True)
 
     # Application commands
     parser_app = subparsers.add_parser("app", help="Manage application")
-    parser_app.add_argument("--group", "-g", help="Group name")
+    parser_app.add_argument("--group", "-g", help="Group name", required=True)
     parser_app.add_argument("name", help="Application name")
     app_subparsers = parser_app.add_subparsers(dest="action", required=True)
 
@@ -129,7 +129,7 @@ def exec():
             elif args.action == "show":
                 _print_json(group.machine(args.name).view())
             elif args.action == "edit-desc":
-                machine = group.machine(args.name).edit_machine_description(args.description)
+                machine = group.machine(args.name).edit_description(args.description)
                 _print_json(machine.view())
             elif args.action == "update-ip":
                 machine = group.machine(args.name).edit_machine_ip(args.ip)

@@ -19,17 +19,21 @@ def register_machine_ip(group_name: str, machine_name: str, token: str, ip: str,
         return Response(status_code=status.HTTP_400_BAD_REQUEST)
     else:
         group = reg.group(group_name)
-        if group.machine(machine_name) == False:
+        if group.machine_exists(machine_name) == False:
             print("not found machine")
             return Response(status_code=status.HTTP_400_BAD_REQUEST)
         else:
-            machine =group.machine(machine_name)
-            view = machine.edit_machine_ip(ip).view()
-            if view['secret'] != token:
+            machine = group.machine(machine_name)
+            # Verify the token before mutating anything
+            if machine.view()['secret'] != token:
                 print("invalid token")
                 return Response(status_code=status.HTTP_400_BAD_REQUEST)
-            else:
-                return {"machine": view['name'], "group": view['group'], "ip": view['ip']}
+            try:
+                view = machine.edit_machine_ip(ip).view()
+            except Exception:
+                print("invalid ip")
+                return Response(status_code=status.HTTP_400_BAD_REQUEST)
+            return {"machine": view['name'], "group": view['group'], "ip": view['ip']}
 
 @app.get("/api/group/{group_name}/machine/{machine_name}/token/{token}/my-ip")
 def register_machine_ip_with_request_ip(group_name: str, machine_name: str, token: str, request: Request):
@@ -48,8 +52,8 @@ def get_app_info(group_name: str, app_name: str, token: str, request: Request):
         return Response(status_code=status.HTTP_400_BAD_REQUEST)
     else:
         group = reg.group(group_name)
-        if group.app(app_name) == False:
-            print("not found machine")
+        if group.app_exists(app_name) == False:
+            print("not found app")
             return Response(status_code=status.HTTP_400_BAD_REQUEST)
         else:
             app =group.app(app_name)

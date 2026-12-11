@@ -4,12 +4,12 @@
 ## Execution
 Run through python interpreter:
 ```shell
-python -m reg_my_ip_server -h
+python -m reg_my_ip_server
 ```
 
 Run through python project script
 ```shell
-reg-my-ip-server -h
+reg-my-ip-server
 ```
 ## Development
 The project requires `python` (3+ version) installed and `pip` ready for use on adding manage dependencies

@@ -5,11 +5,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "reg_my_ip_server"
-version = "0.0.1"
+version = "0.0.2"
 authors = [
   { name="Xeth Hung", email="admin@xethh.me" },
 ]
-description = "A small package targeting to help on python project packaging process"
+description = "HTTP server for reg-my-ip: machines register IPs, applications fetch IP lists"
 readme = "README.md"
 requires-python = ">=3.11"
 classifiers = [
@@ -19,12 +19,15 @@ classifiers = [
 license = "GPL-3.0-only"
 license-files = ["LICEN[CS]E*"]
 dependencies = [
-    "j-vault-http-client-xethhung12 >= 0.1.1"
+    "j-vault-http-client-xethhung12 >= 0.1.1",
+    "reg-my-ip-core>= 0.0.22",
+    "fastapi",
+    "uvicorn[standard]"
 ]
 
 [project.urls]
-Homepage = "https://github.com/pypa/sampleproject"
-Issues = "https://github.com/pypa/sampleproject/issues"
+Homepage = "https://github.com/xh-dev/reg-my-ip"
+Issues = "https://github.com/xh-dev/reg-my-ip/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/reg_my_ip_server"]

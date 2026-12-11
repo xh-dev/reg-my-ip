@@ -100,7 +100,7 @@ class Group(MongoClinetBased):
         return Machine(self, view['_id'], session=session)
 
     @do_tx()
-    def machines(self, session=None)->bool:
+    def machines(self, session=None)->['Machine']:
         return [Machine(self, m['_id'], session=session) for m in self.reg_my_ip.get_db().get_collection("machines").find({"group":self.name}, session=session)]
 
     @do_tx()
@@ -110,7 +110,7 @@ class Group(MongoClinetBased):
 
     @do_tx()
     def apps(self, session=None)->[str]:
-        return [ Application.by_name(self, var1['name']).view()['name'] for var1 in self.reg_my_ip.get_db().get_collection("applications").find({"group":self.name}, session=session)]
+        return [ Application.by_name(self, var1['name'], session=session).view(session=session)['name'] for var1 in self.reg_my_ip.get_db().get_collection("applications").find({"group":self.name}, session=session)]
 
     @do_tx()
     def add_machine(self, name: str, description: str, tags: [str], session=None):
@@ -182,14 +182,14 @@ class Group(MongoClinetBased):
     @do_tx()
     def remove_app(self, name: str, session=None):
         if self.app_exists(name, session=session):
-            ip_list_id = self.app(name, session=session).view()['_id']
+            ip_list_id = self.app(name, session=session).view(session=session)['ips']
             self.reg_my_ip.get_db().get_collection("ip-list").delete_one({"_id":ObjectId(ip_list_id)}, session=session)
         self.reg_my_ip.get_db().get_collection("applications").delete_one({"group":self.name, "name": name}, session=session)
         return True
     
     @do_tx()
     def ip_list_exists(self, id: ObjectId, session=None):
-        self.reg_my_ip.get_db().get_collection("ip-list").find_one({"_id": id}, session=session) is not None
+        return self.reg_my_ip.get_db().get_collection("ip-list").find_one({"_id": id}, session=session) is not None
 
     @do_tx()
     def ip_list(self, id: ObjectId, session=None):

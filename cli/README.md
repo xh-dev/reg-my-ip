@@ -9,7 +9,7 @@ python -m reg_my_ip_cli -h
 
 Run through python project script
 ```shell
-reg-my-ip-cli -h
+reg-my-ip -h
 ```
 ## Development
 The project requires `python` (3+ version) installed and `pip` ready for use on adding manage dependencies
