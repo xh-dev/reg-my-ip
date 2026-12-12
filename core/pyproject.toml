@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 classifiers = [ "Programming Language :: Python :: 3", "Operating System :: OS Independent",]
 license = "GPL-3.0-only"
 license-files = [ "LICEN[CS]E*",]
-dependencies = [ "j-vault-http-client-xethhung12 >= 0.1.1", "pyotp", "pymongo[srv]",]
+dependencies = [ "j-vault-http-client-xethhung12 >= 0.1.1", "pyotp", "pymongo[srv]", "cryptography",]
 [[project.authors]]
 name = "Xeth Hung"
 email = "admin@xethh.me"

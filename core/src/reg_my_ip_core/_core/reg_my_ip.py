@@ -193,6 +193,21 @@ class Group(MongoClinetBased):
         )
         return self
 
+    @do_tx()
+    def upgrade_from_v1(self, session=None):
+        """Add the `version` field (default 1) to a group created before versioning.
+
+        Idempotent: a group that already has a version is left untouched.
+        """
+        if 'version' not in self.view(session=session):
+            self.reg_my_ip.get_db().get_collection("conf").update_one(
+                {"_id": self.id},
+                {"$set": {"version": DEFAULT_GROUP_VERSION}},
+                session=session
+            )
+            self.version = DEFAULT_GROUP_VERSION
+        return self
+
 
     @do_tx()
     def remove_app(self, name: str, session=None):

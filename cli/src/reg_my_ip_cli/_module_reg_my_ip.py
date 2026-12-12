@@ -1,5 +1,7 @@
 from reg_my_ip_core import RegMyIP
 import os
+import base64
+import secrets
 import argparse
 import json
 
@@ -20,11 +22,15 @@ def exec():
             "  mongo_conn_str        MongoDB connection string"
         ),
     )
-    subparsers = parser.add_subparsers(dest="command", required=True, help="Sub-command help")
+    subparsers = parser.add_subparsers(dest="top_command", required=True, help="Sub-command help")
 
-    parser_group = subparsers.add_parser("groups", help="Manage groups")
+    # Database management commands live under `db`
+    parser_db = subparsers.add_parser("db", help="Manage database records (groups, machines, applications)")
+    db_subparsers = parser_db.add_subparsers(dest="command", required=True, help="Sub-command help")
+
+    parser_group = db_subparsers.add_parser("groups", help="Manage groups")
     # Group commands
-    parser_group = subparsers.add_parser("group", help="Manage group")
+    parser_group = db_subparsers.add_parser("group", help="Manage group")
     parser_group.add_argument("name", help="Group name")
     group_subparsers = parser_group.add_subparsers(dest="action", required=True)
     
@@ -44,10 +50,12 @@ def exec():
     g_edit_desc = group_subparsers.add_parser("edit-desc", help="Update a group's description")
     g_edit_desc.add_argument("description", help="The new description")
 
-    parser_machines = subparsers.add_parser("machines", help="Manage machines")
+    group_subparsers.add_parser("upgrade-from-v1", help="Add the version field (1) to a group created before versioning")
+
+    parser_machines = db_subparsers.add_parser("machines", help="Manage machines")
     parser_machines.add_argument("--group", "-g", help="Group name", required=True)
     # Machine commands
-    parser_machine = subparsers.add_parser("machine", help="Manage machine")
+    parser_machine = db_subparsers.add_parser("machine", help="Manage machine")
     parser_machine.add_argument("--group", "-g", help="Group name", required=True)
     parser_machine.add_argument("name", help="Machine name")
     machine_subparsers = parser_machine.add_subparsers(dest="action", required=True)
@@ -76,11 +84,11 @@ def exec():
     m_refresh_secret = machine_subparsers.add_parser("refresh-secret", help="Refresh a machine's secret")
 
     # Applications commands
-    parser_app = subparsers.add_parser("apps", help="Manage applications")
+    parser_app = db_subparsers.add_parser("apps", help="Manage applications")
     parser_app.add_argument("--group", "-g", help="Group name", required=True)
 
     # Application commands
-    parser_app = subparsers.add_parser("app", help="Manage application")
+    parser_app = db_subparsers.add_parser("app", help="Manage application")
     parser_app.add_argument("--group", "-g", help="Group name", required=True)
     parser_app.add_argument("name", help="Application name")
     app_subparsers = parser_app.add_subparsers(dest="action", required=True)
@@ -102,7 +110,15 @@ def exec():
     a_link = app_subparsers.add_parser("link-to-machine", help="Create a link to machine")
     a_link.add_argument("--machine", "-m", help="Machine name to link to", required=True)
 
+    # Token command
+    subparsers.add_parser("token", help="Generate a new ENCRYPT_TOKEN for the server")
+
     args = parser.parse_args()
+
+    if args.top_command == "token":
+        # 32 random bytes, url-safe base64 encoded; no database access needed
+        print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
+        return
 
     reg = RegMyIP.from_connection_str(os.getenv("mongo_conn_str"), "reg-my-ip")
 
@@ -120,6 +136,9 @@ def exec():
                 _print_json(reg.group(args.name).view())
             elif args.action == "edit-desc":
                 group = reg.group(args.name).edit_description(args.description)
+                _print_json(group.view())
+            elif args.action == "upgrade-from-v1":
+                group = reg.group(args.name).upgrade_from_v1()
                 _print_json(group.view())
         
         elif args.command == "machines":

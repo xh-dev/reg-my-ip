@@ -112,7 +112,8 @@ All components read configuration from environment variables (the CLI and server
 |---|---|---|
 | `mongo_conn_str` | cli, server | MongoDB connection string |
 | `db_name` | server | MongoDB database name (the CLI uses the fixed name `reg-my-ip`) |
-| `TRUSTED_HOSTS` | server | Comma-separated trusted proxy IPs for `X-Forwarded-For` handling (default `*`) |
+| `ENCRYPT_TOKEN` | server | Encryption token used to encrypt/decrypt the database data (generate with `reg-my-ip token`) |
+| `TRUSTED_HOSTS` | server | Comma-separated trusted proxy IPs for `X-Forwarded-For` handling. Defaults to `127.0.0.1` (local proxy only); deployments behind a trusted edge proxy must set it explicitly |
 
 ## Usage
 
@@ -122,31 +123,35 @@ All components read configuration from environment variables (the CLI and server
 export mongo_conn_str="mongodb://user:pass@host:27017/?replicaSet=rs0"
 
 # Groups
-reg-my-ip groups                                      # list all groups
-reg-my-ip group my-group create -d "My first group"   # create a group (version 1 by default)
-reg-my-ip group my-group create -d "..." --version 1  # explicit group version (only 1 is supported for now)
-reg-my-ip group my-group show                         # show group details (incl. secret)
-reg-my-ip group my-group edit-desc "New description"
-reg-my-ip group my-group delete                       # delete group + its machines/apps
+reg-my-ip db groups                                      # list all groups
+reg-my-ip db group my-group create -d "My first group"   # create a group (version 1 by default)
+reg-my-ip db group my-group create -d "..." --version 1  # explicit group version (only 1 is supported for now)
+reg-my-ip db group my-group show                         # show group details (incl. secret)
+reg-my-ip db group my-group edit-desc "New description"
+reg-my-ip db group my-group upgrade-from-v1             # add the version field (1) to a group created before versioning
+reg-my-ip db group my-group delete                       # delete group + its machines/apps
 
 # Machines
-reg-my-ip machines -g my-group                        # list machines in a group
-reg-my-ip machine -g my-group web01 create -d "Web server" --tags web prod
-reg-my-ip machine -g my-group web01 show              # show details (incl. secret/token)
-reg-my-ip machine -g my-group web01 update-ip --ip 1.2.3.4
-reg-my-ip machine -g my-group web01 add-tags --tags "used-by: backup-app"
-reg-my-ip machine -g my-group web01 remove-tags --tags prod
-reg-my-ip machine -g my-group web01 refresh-secret
-reg-my-ip machine -g my-group web01 delete
+reg-my-ip db machines -g my-group                        # list machines in a group
+reg-my-ip db machine -g my-group web01 create -d "Web server" --tags web prod
+reg-my-ip db machine -g my-group web01 show              # show details (incl. secret/token)
+reg-my-ip db machine -g my-group web01 update-ip --ip 1.2.3.4
+reg-my-ip db machine -g my-group web01 add-tags --tags "used-by: backup-app"
+reg-my-ip db machine -g my-group web01 remove-tags --tags prod
+reg-my-ip db machine -g my-group web01 refresh-secret
+reg-my-ip db machine -g my-group web01 delete
 
 # Applications
-reg-my-ip apps -g my-group                            # list applications in a group
-reg-my-ip app -g my-group backup-app create -d "Backup application"
-reg-my-ip app -g my-group backup-app show             # show details (incl. secret/token)
-reg-my-ip app -g my-group backup-app show-ips         # show the app's current IP list
-reg-my-ip app -g my-group backup-app link-to-machine -m web01   # tag web01 as used-by backup-app
-reg-my-ip app -g my-group backup-app refresh-ips
-reg-my-ip app -g my-group backup-app delete
+reg-my-ip db apps -g my-group                            # list applications in a group
+reg-my-ip db app -g my-group backup-app create -d "Backup application"
+reg-my-ip db app -g my-group backup-app show             # show details (incl. secret/token)
+reg-my-ip db app -g my-group backup-app show-ips         # show the app's current IP list
+reg-my-ip db app -g my-group backup-app link-to-machine -m web01   # tag web01 as used-by backup-app
+reg-my-ip db app -g my-group backup-app refresh-ips
+reg-my-ip db app -g my-group backup-app delete
+
+# Tokens
+reg-my-ip token                                          # generate a new ENCRYPT_TOKEN for the server
 ```
 
 It can also be run without installing the console script:
@@ -167,7 +172,7 @@ reg-my-ip-server          # serves on 0.0.0.0:8000
 
 #### HTTP API
 
-All endpoints are served under `/api/v1/...`; the un-prefixed `/api/...` paths are kept as legacy aliases for existing programs (same handlers). `/api/v2/...` is planned.
+All endpoints are served under `/api/v1/...`; the un-prefixed `/api/...` paths are kept as legacy aliases for existing programs (same handlers).
 
 | Method | Path | Description |
 |---|---|---|
@@ -196,6 +201,42 @@ Example IP-list response:
 }
 ```
 
+#### HTTP API v2 (in progress)
+
+v2 upgrades the v1 RESTful interface so that **resource secrets are never sent over the network**. All commands are wrapped into a single endpoint, `POST /api/v2/command`, and the entire command content (command name, target, arguments) lives inside a JSON payload encrypted *and* signed with the secret of the addressed resource (key derived via SHA-256 → Fernet, i.e. AES-CBC + HMAC) — so nothing actionable can be modified in transit:
+
+```json
+// payload (JSON, before encryption) — fully signed
+{
+  "data": {
+    "command": "register-ip",
+    "target": {"group": "my-group", "kind": "machine", "name": "web01"},
+    "args": {"ip": "1.2.3.4"}
+  },
+  "sent_at": "2026-12-13T02:20:00+00:00",
+  "nonce": "f3b1c9d2a8e64f0c9b7d1e5a2c4f8b31"
+}
+
+// request body
+{
+  "target": {"group": "my-group", "kind": "machine", "name": "web01"},   // plaintext, only used to look up the secret
+  "message": "<payload encrypted+signed with the target's secret>"
+}
+```
+
+The server verifies that the signed inner `target` matches the plaintext routing `target`, so the routing part cannot be swapped either. Playback (replay) attacks are resisted by including the send time in the signed payload: messages with `sent_at` older than **30 seconds** (`MESSAGE_TTL_SECONDS`) are rejected. The random `nonce` is reserved for strict one-time message enforcement (server-side duplicate tracking) without a wire-format change. **All** validation failures — unknown target, bad signature, expired message, unknown command — answer a uniform `401` with an empty body, so responses do not reveal whether a group/machine/app exists. Helpers live in `reg_my_ip_core.message_tools` (`encrypt_command` / `encrypt_message` / `decrypt_message`).
+
+v1 → v2 command mapping (command execution is currently stubbed, returning `501` after validation):
+
+| v1 | v2 command (kind) | `args` |
+|---|---|---|
+| GET `/api/v1/my-ip` | GET `/api/v2/my-ip` (public helper) | – |
+| GET `.../machine/{m}/token/{t}/ip/{ip}` | `register-ip` (machine) | `{"ip": "<ip>"}` |
+| GET `.../machine/{m}/token/{t}/my-ip` | two-step: GET `/api/v2/my-ip`, then `register-ip` (machine) | `{"ip": "<ip from step 1>"}` |
+| GET `.../app/{a}/token/{t}` | `list-ips` (app) | `{}`, optional `{"etag": "<etag>"}` |
+
+Note the `my-ip` registration becomes a two-step flow on purpose: in v1 the registered IP was taken unsigned from the network layer; in v2 the client first asks the server what its IP looks like, then sends it inside the signed command — the acted-on value is always signed.
+
 ### Core as a library
 
 ```python
@@ -220,13 +261,11 @@ Each sub-project has its own `README.md` with build/versioning details ([core](.
 
 ### Migrations
 
-| Script | Description |
-|---|---|
-| [`scripts/migrate_add_group_version.py`](./scripts/migrate_add_group_version.py) | Adds the `version` field (default `1`) to existing groups in the `conf` collection. Idempotent. Uses the same `mongo_conn_str`/`db_name` environment variables as the cli/server. |
+Groups created before the `version` field was introduced can be stamped with the default version (`1`) per group via the CLI (idempotent):
 
 ```shell
 export mongo_conn_str="mongodb://user:pass@host:27017/?replicaSet=rs0"
-python scripts/migrate_add_group_version.py
+reg-my-ip db group my-group upgrade-from-v1
 ```
 
 ## License

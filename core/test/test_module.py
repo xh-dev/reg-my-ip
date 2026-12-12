@@ -2,9 +2,44 @@ import unittest
 
 import os
 import sys
+import datetime as dt
 p=os.path.abspath(os.path.join(os.path.dirname(__file__), '../src'))
 sys.path.insert(0, p)
 from reg_my_ip_core import RegMyIP
+from reg_my_ip_core.message_tools import encrypt_message, decrypt_message, InvalidMessage, MessageExpired
+
+
+class TestMessageTools(unittest.TestCase):
+    secret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+    def test_roundtrip(self):
+        data = {"ip": "1.2.3.4"}
+        message = encrypt_message(self.secret, data)
+        self.assertEqual(decrypt_message(self.secret, message), data)
+
+    def test_wrong_secret_rejected(self):
+        message = encrypt_message(self.secret, {"ip": "1.2.3.4"})
+        with self.assertRaises(InvalidMessage):
+            decrypt_message("WRONGSECRETWRONGSECRETWRONGSECRE", message)
+
+    def test_tampered_message_rejected(self):
+        message = encrypt_message(self.secret, {"ip": "1.2.3.4"})
+        tampered = message[:-5] + ("AAAAA" if not message.endswith("AAAAA") else "BBBBB")
+        with self.assertRaises(InvalidMessage):
+            decrypt_message(self.secret, tampered)
+
+    def test_expired_message_rejected(self):
+        sent_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=60)
+        message = encrypt_message(self.secret, {"ip": "1.2.3.4"}, sent_at=sent_at)
+        with self.assertRaises(MessageExpired):
+            decrypt_message(self.secret, message)
+
+    def test_future_message_rejected(self):
+        sent_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=60)
+        message = encrypt_message(self.secret, {"ip": "1.2.3.4"}, sent_at=sent_at)
+        with self.assertRaises(MessageExpired):
+            decrypt_message(self.secret, message)
+
 
 class TestRegMyIP(unittest.TestCase):
 
@@ -308,6 +343,16 @@ class TestRegMyIP(unittest.TestCase):
             "secret": "legacy-secret",
         })
         self.assertEqual(self.testRegIP.group(legacy_group).version, 1)
+
+        # upgrade-from-v1 stamps the version field on a legacy group (idempotent)
+        self.assertNotIn('version', self.testRegIP.group(legacy_group).view())
+        upgraded = self.testRegIP.group(legacy_group).upgrade_from_v1()
+        self.assertEqual(upgraded.view()['version'], 1)
+        self.assertEqual(upgraded.version, 1)
+        self.assertEqual(upgraded.upgrade_from_v1().view()['version'], 1)
+
+        # already-versioned groups are left untouched
+        self.assertEqual(group.upgrade_from_v1().view()['version'], 1)
 
 
 if __name__ == '__main__':
