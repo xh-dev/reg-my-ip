@@ -12,7 +12,14 @@ def _print_json(data):
     print(json.dumps(data, indent=2, default=str))
 
 def exec():
-    parser = argparse.ArgumentParser(description="Manage IP configurations with reg-my-ip.")
+    parser = argparse.ArgumentParser(
+        description="Manage IP configurations with reg-my-ip.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "required environment variables:\n"
+            "  mongo_conn_str        MongoDB connection string"
+        ),
+    )
     subparsers = parser.add_subparsers(dest="command", required=True, help="Sub-command help")
 
     parser_group = subparsers.add_parser("groups", help="Manage groups")
@@ -24,6 +31,7 @@ def exec():
     g_create = group_subparsers.add_parser("create", help="Create a new group")
     # g_create.add_argument("--name", "-n", help="Group name")
     g_create.add_argument("--description", "-d", help="Group description", required=True)
+    g_create.add_argument("--version", type=int, default=1, help="Group version (currently only 1 is supported)")
 
     g_delete = group_subparsers.add_parser("delete", help="Delete a group")
     # g_delete.add_argument("--name", "-n", help="Group name")
@@ -103,7 +111,7 @@ def exec():
             _print_json(reg.list_groups())
         elif args.command == "group":
             if args.action == "create":
-                group = reg.reg_group(args.name, args.description)
+                group = reg.reg_group(args.name, args.description, args.version)
                 _print_json(group.view())
             elif args.action == "delete":
                 reg.delete_group(args.name)

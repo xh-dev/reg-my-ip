@@ -68,9 +68,10 @@ class TestRegMyIP(unittest.TestCase):
         self.assertEqual(len(self.get_ip_list()), 0, "Assuming there is not ip-list exists yet")
 
         view = group.view()
-        self.assertEqual(view.keys(), {'_id', 'group', 'description', 'secret'})
+        self.assertEqual(view.keys(), {'_id', 'group', 'description', 'secret', 'version'})
         self.assertEqual(view['group'], testing_group)
         self.assertEqual(view['description'], group_discription)
+        self.assertEqual(view['version'], 1, "Assume new group defaults to version 1")
 
         self.assertTrue(self.testRegIP.delete_group(testing_group))
         self.assertFalse(self.testRegIP.group_exists(testing_group),f"Assumming group[{testing_group}] not exists")
@@ -262,6 +263,51 @@ class TestRegMyIP(unittest.TestCase):
 
 
 
+
+
+    def test_remove_machine_updates_app_ips(self):
+        testing_group = "testing-group"
+        app_name = "app1"
+        group = self.testRegIP.reg_group(testing_group, "testing description")
+        app = group.add_app(app_name, "app description")
+        machine = group.add_machine("m1", "machine description", [f"used-by: {app_name}"])
+        machine.edit_machine_ip("1.2.3.4")
+
+        ips_view = app.ips().view()
+        self.assertEqual(len(ips_view['ips']), 1, "Assume the machine is registered in the app ip-list")
+        etag_before = ips_view['etag']
+
+        group.remove_machine("m1")
+        self.assertEqual(len(self.get_machines()), 0, "Assuming the machine is removed")
+        ips_view = app.ips().view()
+        self.assertEqual(len(ips_view['ips']), 0, "Assume the removed machine is no longer in the app ip-list")
+        self.assertNotEqual(ips_view['etag'], etag_before, "Assume the etag is updated after machine removal")
+
+        # removing a machine without used-by tags (or nonexistent) still returns True
+        self.assertTrue(group.remove_machine("not-exists"))
+
+
+    def test_group_version(self):
+        testing_group = "testing-group"
+
+        # unsupported version is rejected before creation
+        with self.assertRaises(Exception):
+            self.testRegIP.reg_group(testing_group, "testing description", version=2)
+        self.assertFalse(self.testRegIP.group_exists(testing_group), "Assume group is not created when version is unsupported")
+
+        # explicit supported version
+        group = self.testRegIP.reg_group(testing_group, "testing description", version=1)
+        self.assertEqual(group.view()['version'], 1)
+        self.assertEqual(group.version, 1)
+
+        # groups created before the version field exists are treated as version 1
+        legacy_group = "legacy-group"
+        self.testRegIP.get_db().get_collection("conf").insert_one({
+            "group": legacy_group,
+            "description": "legacy description",
+            "secret": "legacy-secret",
+        })
+        self.assertEqual(self.testRegIP.group(legacy_group).version, 1)
 
 
 if __name__ == '__main__':

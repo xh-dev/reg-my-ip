@@ -6,7 +6,7 @@ Machines periodically report their current IP to a central HTTP server. Applicat
 
 ## Concepts
 
-- **Group** – a namespace that owns machines and applications. Each group has a description and a generated secret.
+- **Group** – a namespace that owns machines and applications. Each group has a description, a generated secret and a schema `version` (currently only version 1 is supported).
 - **Machine** – a host inside a group. It has a description, tags, a secret (token used when registering its IP) and its last known IP.
 - **Application** – a consumer inside a group. It has a secret (token used when querying) and an associated **IP list**.
 - **IP list** – the set of IPs of all machines tagged `used-by: <app-name>` for a given application. It carries an `etag` and `last_update` timestamp so clients can poll cheaply (HTTP `304 Not Modified`).
@@ -123,7 +123,8 @@ export mongo_conn_str="mongodb://user:pass@host:27017/?replicaSet=rs0"
 
 # Groups
 reg-my-ip groups                                      # list all groups
-reg-my-ip group my-group create -d "My first group"   # create a group
+reg-my-ip group my-group create -d "My first group"   # create a group (version 1 by default)
+reg-my-ip group my-group create -d "..." --version 1  # explicit group version (only 1 is supported for now)
 reg-my-ip group my-group show                         # show group details (incl. secret)
 reg-my-ip group my-group edit-desc "New description"
 reg-my-ip group my-group delete                       # delete group + its machines/apps
@@ -214,6 +215,17 @@ Each sub-project has its own `README.md` with build/versioning details ([core](.
 - Build a package: `./<project>/build.sh`
 - Build and publish to PyPI: `./<project>/build-and-deploy.sh`
 - Version bumps are managed with [`xh-py-project-versioning`](https://github.com/xh-dev/xh-py-project-versioning)
+
+### Migrations
+
+| Script | Description |
+|---|---|
+| [`scripts/migrate_add_group_version.py`](./scripts/migrate_add_group_version.py) | Adds the `version` field (default `1`) to existing groups in the `conf` collection. Idempotent. Uses the same `mongo_conn_str`/`db_name` environment variables as the cli/server. |
+
+```shell
+export mongo_conn_str="mongodb://user:pass@host:27017/?replicaSet=rs0"
+python scripts/migrate_add_group_version.py
+```
 
 ## License
 

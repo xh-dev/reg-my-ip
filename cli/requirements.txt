@@ -1,2 +1,2 @@
 j-vault-http-client-xethhung12 >= 0.1.1
-reg-my-ip-core
+reg-my-ip-core>=0.0.23

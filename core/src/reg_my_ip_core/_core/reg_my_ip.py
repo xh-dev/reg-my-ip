@@ -9,6 +9,10 @@ import json
 from reg_my_ip_core.digest_tools import md5_hash
 import ipaddress
 
+# Group schema versions: 2 is reserved for future use, only 1 is currently supported
+DEFAULT_GROUP_VERSION = 1
+SUPPORTED_GROUP_VERSIONS = [1]
+
 class MongoClinetBased:
     def get_client(self):
         pass
@@ -38,7 +42,9 @@ class RegMyIP(MongoClinetBased):
         return self.get_db().get_collection("conf").find_one({"group":group}, session=session) is not None
 
     @do_tx()
-    def reg_group(self, group: str, description: str, session=None)->'Group':
+    def reg_group(self, group: str, description: str, version: int = DEFAULT_GROUP_VERSION, session=None)->'Group':
+        if version not in SUPPORTED_GROUP_VERSIONS:
+            raise Exception(f"Group version[{version}] not supported, supported versions: {SUPPORTED_GROUP_VERSIONS}")
         if self.group_exists(group, session=session):
             raise Exception(f"Group[{group}] already exists")
         
@@ -46,6 +52,7 @@ class RegMyIP(MongoClinetBased):
             "group": group,
             "description": description,
             "secret": gen_secret(),
+            "version": version,
         }, session=session)
         return Group(self, rs.inserted_id, session=session)
 
@@ -79,6 +86,8 @@ class Group(MongoClinetBased):
         self.id=id
         view = self.view(session=session)
         self.name = view['group']
+        # groups created before the version field was introduced default to version 1
+        self.version = view.get('version', DEFAULT_GROUP_VERSION)
     
     def get_client(self):
         return self.reg_my_ip.get_client()
@@ -105,7 +114,13 @@ class Group(MongoClinetBased):
 
     @do_tx()
     def remove_machine(self, name: str, session=None):
+        machine_doc = self.reg_my_ip.get_db().get_collection("machines").find_one({"group":self.name, "name": name}, session=session)
         self.reg_my_ip.get_db().get_collection("machines").delete_one({"group":self.name, "name": name}, session=session)
+        if machine_doc is not None:
+            # refresh the ip-list of apps that referenced the removed machine
+            for app_name in [tag[len('used-by: '):] for tag in machine_doc['tags'] if tag.startswith('used-by: ')]:
+                if self.app_exists(app_name, session=session):
+                    self.app(app_name, session=session).update_app_ips(session=session)
         return True
 
     @do_tx()
