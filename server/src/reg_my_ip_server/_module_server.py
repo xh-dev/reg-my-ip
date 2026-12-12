@@ -1,22 +1,24 @@
+import datetime as dt
 import hmac
 import json
 import logging
 import uvicorn
+from bson.objectid import ObjectId
 from fastapi import FastAPI, Response, status, Request
 from pydantic import BaseModel
 import os
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
-from reg_my_ip_core import RegMyIP
-from reg_my_ip_core.message_tools import decrypt_message, InvalidMessage, MESSAGE_TTL_SECONDS
+from reg_my_ip_core import RegMyIP, Machine, ip_data_status
+from reg_my_ip_core.message_tools import decrypt_message, encrypt_message, InvalidMessage, MESSAGE_TTL_SECONDS
 
 logger = logging.getLogger("reg_my_ip_server")
 
-app = FastAPI()
-reg = RegMyIP.from_connection_str(os.getenv("mongo_conn_str"), os.getenv("db_name"))
-
-# Encryption token used to encrypt and decrypt the database data.
-# Generate one with: reg-my-ip token
+# Encryption token used to encrypt and decrypt the database data (machine/app
+# secrets of version-2 groups). Generate one with: reg-my-ip token
 ENCRYPT_TOKEN = os.getenv("ENCRYPT_TOKEN")
+
+app = FastAPI()
+reg = RegMyIP.from_connection_str(os.getenv("mongo_conn_str"), os.getenv("db_name"), ENCRYPT_TOKEN)
 
 # Add middleware to handle proxy headers and get the correct client IP.
 # TRUSTED_HOSTS should be a comma-separated string of trusted proxy IPs.
@@ -24,6 +26,31 @@ ENCRYPT_TOKEN = os.getenv("ENCRYPT_TOKEN")
 # proxy (e.g. Railway) must set TRUSTED_HOSTS explicitly, otherwise clients
 # could spoof their IP via X-Forwarded-For.
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=os.getenv("TRUSTED_HOSTS", "127.0.0.1"))
+
+# A machine ip older than this is flagged stale when served. A DB-level replay
+# of an old record cannot forge the signed last_update forward, so a rolled-back
+# ip surfaces as stale at most this many seconds after the fact.
+MACHINE_IP_MAX_AGE_SECONDS = int(os.getenv("MACHINE_IP_MAX_AGE_SECONDS", "86400"))
+
+
+def _is_stale(last_update):
+    """None = freshness unknown (machine not migrated to signed ip data yet)."""
+    if last_update is None:
+        return None
+    try:
+        age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(last_update)
+    except ValueError:
+        return None
+    return age.total_seconds() > MACHINE_IP_MAX_AGE_SECONDS
+
+
+def _machine_ip_meta(group, machine_id):
+    """Integrity status and last_update of the machine backing an ip-list entry."""
+    try:
+        view = Machine(group, ObjectId(machine_id)).view()
+    except Exception:
+        return 'missing', None
+    return ip_data_status(view), view.get('last_update')
 
 
 def _token_matches(secret: str, token: str) -> bool:
@@ -95,7 +122,21 @@ def get_app_info(group_name: str, app_name: str, token: str, request: Request):
                     return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": f'"{etag}"'})
 
                 ips = ip_list_view['ips']
-                response_data = {"data": [{"name": ips[key]['name'], "ip": ips[key]['ip']} for key in ips], "last_update": ip_list_view['last_update'], "etag": f'{etag}'}
+                data = []
+                for key in ips:
+                    # freshness and integrity are evaluated against the machine
+                    # document at serve time, not the ip-list snapshot
+                    machine_status, machine_last_update = _machine_ip_meta(group, key)
+                    if machine_status == 'invalid':
+                        logger.warning("machine %r ip data signature invalid, dropped from app %r response (possible tampering)", ips[key]['name'], app_name)
+                        continue
+                    data.append({
+                        "name": ips[key]['name'],
+                        "ip": ips[key]['ip'],
+                        "last_update": machine_last_update,
+                        "stale": _is_stale(machine_last_update),
+                    })
+                response_data = {"data": data, "last_update": ip_list_view['last_update'], "etag": f'{etag}'}
                 # Use Response to set headers
                 return Response(content=json.dumps(response_data), media_type="application/json", headers={"ETag": f'"{etag}"'})
 
@@ -129,6 +170,14 @@ def get_app_info(group_name: str, app_name: str, token: str, request: Request):
 # All validation failures (unknown target, bad signature, expired message,
 # unknown command) answer a uniform 401 with an empty body, so responses do
 # not reveal whether a group/machine/app exists (enumeration resistance).
+#
+# Successful command responses are encrypted and signed with the same resource
+# secret: {"message": "<payload>"}; clients open them with
+# reg_my_ip_core.message_tools.decrypt_message(secret, message).
+#
+# Works for version-1 and version-2 groups alike: the secret resolvers read
+# through the core layer, which checks the group conf version and decrypts
+# the stored secret for v2 groups (v1 secrets are stored in plaintext).
 #
 # v1 -> v2 command mapping:
 #   GET /api/v1/my-ip                                   -> GET /api/v2/my-ip (public helper, see below)
@@ -177,15 +226,59 @@ _SECRET_RESOLVERS = {
 }
 
 
-def _cmd_machine_register_ip(target: CommandTarget, args: dict, request: Request):
-    # TODO v2: dummy implementation - register args['ip'] for the machine
-    return Response(status_code=status.HTTP_501_NOT_IMPLEMENTED)
+def _encrypted_response(secret: str, data: dict):
+    """Encrypt and sign a command response with the resource secret."""
+    return {"message": encrypt_message(secret, data)}
 
 
-def _cmd_app_list_ips(target: CommandTarget, args: dict, request: Request):
-    # TODO v2: dummy implementation - return the app ip-list (encrypted with the
-    # app secret), honouring optional args['etag']
-    return Response(status_code=status.HTTP_501_NOT_IMPLEMENTED)
+def _cmd_machine_register_ip(target: CommandTarget, args: dict, request: Request, secret: str):
+    ip = args.get("ip")
+    if not isinstance(ip, str) or ip == "":
+        logger.warning("register-ip for machine %r without a valid 'ip' argument", target.name)
+        return Response(status_code=status.HTTP_400_BAD_REQUEST)
+    try:
+        view = reg.group(target.group).machine(target.name).edit_machine_ip(ip).view()
+    except Exception as e:
+        logger.warning("register-ip failed for machine %r: %s", target.name, e)
+        return Response(status_code=status.HTTP_400_BAD_REQUEST)
+    return _encrypted_response(secret, {
+        "group": view['group'],
+        "machine": view['name'],
+        "ip": view['ip'],
+        "last_update": view['last_update'],
+    })
+
+
+def _cmd_app_list_ips(target: CommandTarget, args: dict, request: Request, secret: str):
+    group = reg.group(target.group)
+    ip_list_view = group.app(target.name).ips().view()
+    etag = ip_list_view['etag']
+
+    # client already holds the current list (etag travels inside the signed args)
+    if args.get("etag") == etag:
+        return _encrypted_response(secret, {"etag": etag, "not_modified": True})
+
+    ips = ip_list_view['ips']
+    data = []
+    for key in ips:
+        # freshness and integrity are evaluated against the machine document
+        # at serve time, not the ip-list snapshot
+        machine_status, machine_last_update = _machine_ip_meta(group, key)
+        if machine_status == 'invalid':
+            logger.warning("machine %r ip data signature invalid, dropped from app %r response (possible tampering)", ips[key]['name'], target.name)
+            continue
+        data.append({
+            "name": ips[key]['name'],
+            "ip": ips[key]['ip'],
+            "last_update": machine_last_update,
+            "stale": _is_stale(machine_last_update),
+        })
+    return _encrypted_response(secret, {
+        "data": data,
+        "last_update": ip_list_view['last_update'],
+        "etag": etag,
+        "not_modified": False,
+    })
 
 
 _COMMANDS = {
@@ -213,7 +306,8 @@ def _open_v2_command(body: CommandRequest):
     3. verifies the signed inner target matches the plaintext routing target,
        so the routing part cannot be swapped either
     4. verifies the command is valid for the target kind
-    Returns (command, args, None) on success, (None, None, uniform 401) on failure.
+    Returns (command, args, secret, None) on success,
+    (None, None, None, uniform 401) on failure.
     """
     resolver = _SECRET_RESOLVERS.get(body.target.kind)
     secret = resolver(body.target.group, body.target.name) if resolver else None
@@ -221,21 +315,21 @@ def _open_v2_command(body: CommandRequest):
     try:
         data = decrypt_message(secret or _DECOY_SECRET, body.message, ttl_seconds=MESSAGE_TTL_SECONDS)
     except InvalidMessage as e:
-        return None, None, _reject("invalid message: %s", e)
+        return None, None, None, _reject("invalid message: %s", e)
     if secret is None:
         # decoy decryption succeeding is practically impossible; reject regardless
-        return None, None, _reject("target not found: %r", body.target)
+        return None, None, None, _reject("target not found: %r", body.target)
 
     signed_target = data.get("target")
     plain_target = {"group": body.target.group, "kind": body.target.kind, "name": body.target.name}
     if signed_target != plain_target:
-        return None, None, _reject("signed target does not match routing target")
+        return None, None, None, _reject("signed target does not match routing target")
 
     command = data.get("command")
     if (body.target.kind, command) not in _COMMANDS:
-        return None, None, _reject("unknown command %r for kind %r", command, body.target.kind)
+        return None, None, None, _reject("unknown command %r for kind %r", command, body.target.kind)
 
-    return command, data.get("args") or {}, None
+    return command, data.get("args") or {}, secret, None
 
 
 @app.get("/api/v2/my-ip")
@@ -243,16 +337,15 @@ def v2_get_my_ip(request: Request):
     """Public helper: step 1 of registering the caller's own IP. The client asks
     for its IP as seen by the server, then sends it in a signed `register-ip`
     command so the acted-on value is always signed."""
-    # TODO v2: dummy implementation
-    return Response(status_code=status.HTTP_501_NOT_IMPLEMENTED)
+    return {"ip": request.client.host}
 
 
 @app.post("/api/v2/command")
 def v2_command(body: CommandRequest, request: Request):
-    command, args, err = _open_v2_command(body)
+    command, args, secret, err = _open_v2_command(body)
     if err is not None:
         return err
-    return _COMMANDS[(body.target.kind, command)](body.target, args, request)
+    return _COMMANDS[(body.target.kind, command)](body.target, args, request, secret)
 
 
 def launch():

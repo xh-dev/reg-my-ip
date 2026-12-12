@@ -19,7 +19,10 @@ def exec():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "required environment variables:\n"
-            "  mongo_conn_str        MongoDB connection string"
+            "  mongo_conn_str        MongoDB connection string\n"
+            "  ENCRYPT_TOKEN         encryption token for group/machine/app secrets at rest\n"
+            "                        (required for group create and all version-2 group operations;\n"
+            "                        generate with `reg-my-ip token`)"
         ),
     )
     subparsers = parser.add_subparsers(dest="top_command", required=True, help="Sub-command help")
@@ -34,10 +37,9 @@ def exec():
     parser_group.add_argument("name", help="Group name")
     group_subparsers = parser_group.add_subparsers(dest="action", required=True)
     
-    g_create = group_subparsers.add_parser("create", help="Create a new group")
+    g_create = group_subparsers.add_parser("create", help="Create a new group (version 2: secrets encrypted at rest, needs ENCRYPT_TOKEN)")
     # g_create.add_argument("--name", "-n", help="Group name")
     g_create.add_argument("--description", "-d", help="Group description", required=True)
-    g_create.add_argument("--version", type=int, default=1, help="Group version (currently only 1 is supported)")
 
     g_delete = group_subparsers.add_parser("delete", help="Delete a group")
     # g_delete.add_argument("--name", "-n", help="Group name")
@@ -50,7 +52,7 @@ def exec():
     g_edit_desc = group_subparsers.add_parser("edit-desc", help="Update a group's description")
     g_edit_desc.add_argument("description", help="The new description")
 
-    group_subparsers.add_parser("upgrade-from-v1", help="Add the version field (1) to a group created before versioning")
+    group_subparsers.add_parser("upgrade-from-v1", help="Upgrade a group to version 2 (encrypts group/machine/app secrets with ENCRYPT_TOKEN and stamps signed ip data on machines)")
 
     parser_machines = db_subparsers.add_parser("machines", help="Manage machines")
     parser_machines.add_argument("--group", "-g", help="Group name", required=True)
@@ -107,6 +109,8 @@ def exec():
 
     a_create = app_subparsers.add_parser("refresh-ips", help="Create a new application in a group")
 
+    app_subparsers.add_parser("refresh-secret", help="Refresh an application's secret")
+
     a_link = app_subparsers.add_parser("link-to-machine", help="Create a link to machine")
     a_link.add_argument("--machine", "-m", help="Machine name to link to", required=True)
 
@@ -120,14 +124,14 @@ def exec():
         print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
         return
 
-    reg = RegMyIP.from_connection_str(os.getenv("mongo_conn_str"), "reg-my-ip")
+    reg = RegMyIP.from_connection_str(os.getenv("mongo_conn_str"), "reg-my-ip", os.getenv("ENCRYPT_TOKEN"))
 
     try:
         if args.command == "groups":
             _print_json(reg.list_groups())
         elif args.command == "group":
             if args.action == "create":
-                group = reg.reg_group(args.name, args.description, args.version)
+                group = reg.reg_group(args.name, args.description)
                 _print_json(group.view())
             elif args.action == "delete":
                 reg.delete_group(args.name)
@@ -190,6 +194,9 @@ def exec():
                 _print_json(app.view())
             elif args.action == "refresh-ips":
                 _print_json(group.app(args.name).update_app_ips().view())
+            elif args.action == "refresh-secret":
+                app = group.app(args.name).refresh_secret()
+                _print_json(app.view())
             elif args.action == "link-to-machine":
                 _print_json(group.machine(args.machine).edit_machine_tags(to_be_added=[f"used-by: {args.name}"], to_be_removed=[]).view())
 

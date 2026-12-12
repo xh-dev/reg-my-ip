@@ -6,8 +6,8 @@ Machines periodically report their current IP to a central HTTP server. Applicat
 
 ## Concepts
 
-- **Group** – a namespace that owns machines and applications. Each group has a description, a generated secret and a schema `version` (currently only version 1 is supported).
-- **Machine** – a host inside a group. It has a description, tags, a secret (token used when registering its IP) and its last known IP.
+- **Group** – a namespace that owns machines and applications. Each group has a description, a generated secret and a schema `version`: new groups are created as version 2, which stores the group/machine/app secrets encrypted at rest with the server's `ENCRYPT_TOKEN`; version 1 (legacy, plaintext secrets) remains readable and can be upgraded.
+- **Machine** – a host inside a group. It has a description, tags, a secret (token used when registering its IP) and its last known IP. The stored IP data (group, name, ip, last update date, update sequence number) is HMAC-signed with the machine secret, so tampering with the database records is detectable; tampered machines are excluded from served IP lists, and entries older than `MACHINE_IP_MAX_AGE_SECONDS` are flagged stale.
 - **Application** – a consumer inside a group. It has a secret (token used when querying) and an associated **IP list**.
 - **IP list** – the set of IPs of all machines tagged `used-by: <app-name>` for a given application. It carries an `etag` and `last_update` timestamp so clients can poll cheaply (HTTP `304 Not Modified`).
 
@@ -112,8 +112,9 @@ All components read configuration from environment variables (the CLI and server
 |---|---|---|
 | `mongo_conn_str` | cli, server | MongoDB connection string |
 | `db_name` | server | MongoDB database name (the CLI uses the fixed name `reg-my-ip`) |
-| `ENCRYPT_TOKEN` | server | Encryption token used to encrypt/decrypt the database data (generate with `reg-my-ip token`) |
+| `ENCRYPT_TOKEN` | cli, server | Encryption token used to encrypt/decrypt the group, machine & app secrets of version-2 groups at rest (generate with `reg-my-ip token`) |
 | `TRUSTED_HOSTS` | server | Comma-separated trusted proxy IPs for `X-Forwarded-For` handling. Defaults to `127.0.0.1` (local proxy only); deployments behind a trusted edge proxy must set it explicitly |
+| `MACHINE_IP_MAX_AGE_SECONDS` | server | Machine IPs whose signed `last_update` is older than this are flagged `stale: true` when served (default `86400`) |
 
 ## Usage
 
@@ -121,14 +122,14 @@ All components read configuration from environment variables (the CLI and server
 
 ```shell
 export mongo_conn_str="mongodb://user:pass@host:27017/?replicaSet=rs0"
+export ENCRYPT_TOKEN="..."                            # generate once with: reg-my-ip token
 
 # Groups
 reg-my-ip db groups                                      # list all groups
-reg-my-ip db group my-group create -d "My first group"   # create a group (version 1 by default)
-reg-my-ip db group my-group create -d "..." --version 1  # explicit group version (only 1 is supported for now)
+reg-my-ip db group my-group create -d "My first group"   # create a group (version 2: secrets encrypted at rest)
 reg-my-ip db group my-group show                         # show group details (incl. secret)
 reg-my-ip db group my-group edit-desc "New description"
-reg-my-ip db group my-group upgrade-from-v1             # add the version field (1) to a group created before versioning
+reg-my-ip db group my-group upgrade-from-v1             # upgrade to version 2: encrypts machine/app secrets (needs ENCRYPT_TOKEN)
 reg-my-ip db group my-group delete                       # delete group + its machines/apps
 
 # Machines
@@ -148,6 +149,7 @@ reg-my-ip db app -g my-group backup-app show             # show details (incl. s
 reg-my-ip db app -g my-group backup-app show-ips         # show the app's current IP list
 reg-my-ip db app -g my-group backup-app link-to-machine -m web01   # tag web01 as used-by backup-app
 reg-my-ip db app -g my-group backup-app refresh-ips
+reg-my-ip db app -g my-group backup-app refresh-secret
 reg-my-ip db app -g my-group backup-app delete
 
 # Tokens
@@ -191,17 +193,17 @@ curl "https://reg.example.com/api/v1/group/my-group/machine/web01/token/<machine
 curl "https://reg.example.com/api/v1/group/my-group/app/backup-app/token/<app-secret>"
 ```
 
-Example IP-list response:
+Example IP-list response (`last_update`/`stale` are evaluated per machine at serve time; note that `304 Not Modified` responses skip the body, so clients caching with `If-None-Match` should apply their own max-age check on the cached `last_update` values):
 
 ```json
 {
-  "data": [{"name": "web01", "ip": "1.2.3.4"}],
+  "data": [{"name": "web01", "ip": "1.2.3.4", "last_update": "2025-01-01T11:58:00+08:00", "stale": false}],
   "last_update": "2025-01-01T12:00:00+08:00",
   "etag": "d41d8cd98f00b204e9800998ecf8427e"
 }
 ```
 
-#### HTTP API v2 (in progress)
+#### HTTP API v2
 
 v2 upgrades the v1 RESTful interface so that **resource secrets are never sent over the network**. All commands are wrapped into a single endpoint, `POST /api/v2/command`, and the entire command content (command name, target, arguments) lives inside a JSON payload encrypted *and* signed with the secret of the addressed resource (key derived via SHA-256 → Fernet, i.e. AES-CBC + HMAC) — so nothing actionable can be modified in transit:
 
@@ -226,7 +228,7 @@ v2 upgrades the v1 RESTful interface so that **resource secrets are never sent o
 
 The server verifies that the signed inner `target` matches the plaintext routing `target`, so the routing part cannot be swapped either. Playback (replay) attacks are resisted by including the send time in the signed payload: messages with `sent_at` older than **30 seconds** (`MESSAGE_TTL_SECONDS`) are rejected. The random `nonce` is reserved for strict one-time message enforcement (server-side duplicate tracking) without a wire-format change. **All** validation failures — unknown target, bad signature, expired message, unknown command — answer a uniform `401` with an empty body, so responses do not reveal whether a group/machine/app exists. Helpers live in `reg_my_ip_core.message_tools` (`encrypt_command` / `encrypt_message` / `decrypt_message`).
 
-v1 → v2 command mapping (command execution is currently stubbed, returning `501` after validation):
+v1 → v2 command mapping:
 
 | v1 | v2 command (kind) | `args` |
 |---|---|---|
@@ -235,6 +237,22 @@ v1 → v2 command mapping (command execution is currently stubbed, returning `50
 | GET `.../machine/{m}/token/{t}/my-ip` | two-step: GET `/api/v2/my-ip`, then `register-ip` (machine) | `{"ip": "<ip from step 1>"}` |
 | GET `.../app/{a}/token/{t}` | `list-ips` (app) | `{}`, optional `{"etag": "<etag>"}` |
 
+Successful responses are encrypted and signed with the same resource secret — the body is `{"message": "<encrypted payload>"}`, opened with `decrypt_message(secret, message)`:
+
+```json
+// register-ip response data
+{"group": "my-group", "machine": "web01", "ip": "1.2.3.4", "last_update": "2026-12-13T04:58:00+08:00"}
+
+// list-ips response data (the etag can be echoed back in the next request's args)
+{"data": [{"name": "web01", "ip": "1.2.3.4", "last_update": "...", "stale": false}],
+ "last_update": "...", "etag": "d41d8cd9...", "not_modified": false}
+
+// list-ips response data when the signed args carried the current etag
+{"etag": "d41d8cd9...", "not_modified": true}
+```
+
+The v2 API works for version-1 and version-2 groups alike: the server checks the group's `conf` version before use — v1 secrets are read as plaintext, v2 secrets are decrypted with `ENCRYPT_TOKEN` — so legacy groups keep working unchanged on both API generations.
+
 Note the `my-ip` registration becomes a two-step flow on purpose: in v1 the registered IP was taken unsigned from the network layer; in v2 the client first asks the server what its IP looks like, then sends it inside the signed command — the acted-on value is always signed.
 
 ### Core as a library
@@ -242,8 +260,8 @@ Note the `my-ip` registration becomes a two-step flow on purpose: in v1 the regi
 ```python
 from reg_my_ip_core import RegMyIP
 
-reg = RegMyIP.from_connection_str("mongodb://...", "reg-my-ip")
-group = reg.reg_group("my-group", "My first group")
+reg = RegMyIP.from_connection_str("mongodb://...", "reg-my-ip", encrypt_token="<ENCRYPT_TOKEN>")
+group = reg.reg_group("my-group", "My first group")   # version 2 by default
 machine = group.add_machine("web01", "Web server", ["used-by: backup-app"])
 app = group.add_app("backup-app", "Backup application")
 machine.edit_machine_ip("1.2.3.4")
@@ -261,11 +279,18 @@ Each sub-project has its own `README.md` with build/versioning details ([core](.
 
 ### Migrations
 
-Groups created before the `version` field was introduced can be stamped with the default version (`1`) per group via the CLI (idempotent):
+Version-1 (or pre-versioning) groups can be upgraded to version 2 per group via the CLI — this stamps `version: 2`, encrypts the group secret and all machine/app secrets with `ENCRYPT_TOKEN`, and adds the signed ip data (`last_update`/`seq`/`signature`) to machines missing it (idempotent, runs in one transaction):
 
 ```shell
 export mongo_conn_str="mongodb://user:pass@host:27017/?replicaSet=rs0"
+export ENCRYPT_TOKEN="$(reg-my-ip token)"   # or your existing token — the server must use the same one
 reg-my-ip db group my-group upgrade-from-v1
+```
+
+Existing machine documents can be stamped with `last_update`, `seq` and the ip-data integrity `signature` (idempotent; also re-signs machines signed with an older payload layout; needs `ENCRYPT_TOKEN` for version-2 groups). `upgrade-from-v1` already does this for the machines of the group it upgrades — the script covers machines in groups that are already version 2 (or version-1 groups you are not upgrading yet, since the ip-data signature is version independent):
+
+```shell
+python scripts/migrate_add_machine_ip_signature.py
 ```
 
 ## License

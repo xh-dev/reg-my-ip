@@ -1,5 +1,6 @@
 import unittest
 
+import base64
 import os
 import sys
 import datetime as dt
@@ -7,6 +8,8 @@ p=os.path.abspath(os.path.join(os.path.dirname(__file__), '../src'))
 sys.path.insert(0, p)
 from reg_my_ip_core import RegMyIP
 from reg_my_ip_core.message_tools import encrypt_message, decrypt_message, InvalidMessage, MessageExpired
+
+TEST_ENCRYPT_TOKEN = base64.urlsafe_b64encode(b"unit-test-encrypt-token-32bytes!").decode()
 
 
 class TestMessageTools(unittest.TestCase):
@@ -47,7 +50,7 @@ class TestRegMyIP(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.testRegIP = RegMyIP.from_connection_str(os.getenv('mongo_conn_str'), "reg-my-ip-test")
+        cls.testRegIP = RegMyIP.from_connection_str(os.getenv('mongo_conn_str'), "reg-my-ip-test", TEST_ENCRYPT_TOKEN)
         # print("setUpClass")
     
     @classmethod
@@ -106,7 +109,7 @@ class TestRegMyIP(unittest.TestCase):
         self.assertEqual(view.keys(), {'_id', 'group', 'description', 'secret', 'version'})
         self.assertEqual(view['group'], testing_group)
         self.assertEqual(view['description'], group_discription)
-        self.assertEqual(view['version'], 1, "Assume new group defaults to version 1")
+        self.assertEqual(view['version'], 2, "Assume new group defaults to version 2")
 
         self.assertTrue(self.testRegIP.delete_group(testing_group))
         self.assertFalse(self.testRegIP.group_exists(testing_group),f"Assumming group[{testing_group}] not exists")
@@ -147,7 +150,7 @@ class TestRegMyIP(unittest.TestCase):
         self.assertEqual(len(self.get_ip_list()), 0, "Assuming there is not ip-list exists yet")
 
         view = machine.view()
-        self.assertEqual(view.keys(), {'_id', 'group', 'name', 'description', 'tags', 'ip', 'secret'})
+        self.assertEqual(view.keys(), {'_id', 'group', 'name', 'description', 'tags', 'ip', 'secret', 'last_update', 'seq', 'signature'})
         self.assertEqual(view['group'], testing_group)
         self.assertEqual(view['name'], machine_name)
         self.assertEqual(view['description'], machine_description)
@@ -158,7 +161,7 @@ class TestRegMyIP(unittest.TestCase):
         machine_description = "new description"
         machine.edit_description(machine_description)
         view = machine.view()
-        self.assertEqual(view.keys(), {'_id', 'group', 'name', 'description', 'tags', 'ip', 'secret'})
+        self.assertEqual(view.keys(), {'_id', 'group', 'name', 'description', 'tags', 'ip', 'secret', 'last_update', 'seq', 'signature'})
         self.assertEqual(view['group'], testing_group)
         self.assertEqual(view['name'], machine_name)
         self.assertEqual(view['description'], machine_description)
@@ -170,7 +173,7 @@ class TestRegMyIP(unittest.TestCase):
         tags_default = ["tag2", "tag3"]
         machine.edit_machine_tags(new_tags, remove_tags)
         view = machine.view()
-        self.assertEqual(view.keys(), {'_id', 'group', 'name', 'description', 'tags', 'ip', 'secret'})
+        self.assertEqual(view.keys(), {'_id', 'group', 'name', 'description', 'tags', 'ip', 'secret', 'last_update', 'seq', 'signature'})
         self.assertEqual(view['group'], testing_group)
         self.assertEqual(view['name'], machine_name)
         self.assertEqual(view['description'], machine_description)
@@ -183,7 +186,7 @@ class TestRegMyIP(unittest.TestCase):
         with self.assertRaises(Exception):
             machine.edit_machine_tags(new_tags, remove_tags)
         view = machine.view()
-        self.assertEqual(view.keys(), {'_id', 'group', 'name', 'description', 'tags', 'ip', 'secret'})
+        self.assertEqual(view.keys(), {'_id', 'group', 'name', 'description', 'tags', 'ip', 'secret', 'last_update', 'seq', 'signature'})
         self.assertEqual(view['group'], testing_group)
         self.assertEqual(view['name'], machine_name)
         self.assertEqual(view['description'], machine_description)
@@ -327,13 +330,18 @@ class TestRegMyIP(unittest.TestCase):
 
         # unsupported version is rejected before creation
         with self.assertRaises(Exception):
-            self.testRegIP.reg_group(testing_group, "testing description", version=2)
+            self.testRegIP.reg_group(testing_group, "testing description", version=3)
         self.assertFalse(self.testRegIP.group_exists(testing_group), "Assume group is not created when version is unsupported")
 
-        # explicit supported version
+        # explicit supported version (legacy v1 still possible through the library)
         group = self.testRegIP.reg_group(testing_group, "testing description", version=1)
         self.assertEqual(group.view()['version'], 1)
         self.assertEqual(group.version, 1)
+
+        # new groups default to version 2
+        default_group = self.testRegIP.reg_group("default-group", "testing description")
+        self.assertEqual(default_group.view()['version'], 2)
+        self.assertEqual(default_group.version, 2)
 
         # groups created before the version field exists are treated as version 1
         legacy_group = "legacy-group"
@@ -344,15 +352,126 @@ class TestRegMyIP(unittest.TestCase):
         })
         self.assertEqual(self.testRegIP.group(legacy_group).version, 1)
 
-        # upgrade-from-v1 stamps the version field on a legacy group (idempotent)
-        self.assertNotIn('version', self.testRegIP.group(legacy_group).view())
+        # upgrade-from-v1 upgrades the group to version 2 (idempotent)
         upgraded = self.testRegIP.group(legacy_group).upgrade_from_v1()
-        self.assertEqual(upgraded.view()['version'], 1)
-        self.assertEqual(upgraded.version, 1)
-        self.assertEqual(upgraded.upgrade_from_v1().view()['version'], 1)
+        self.assertEqual(upgraded.view()['version'], 2)
+        self.assertEqual(upgraded.version, 2)
+        self.assertEqual(upgraded.upgrade_from_v1().view()['version'], 2)
 
-        # already-versioned groups are left untouched
-        self.assertEqual(group.upgrade_from_v1().view()['version'], 1)
+    def test_v2_secret_encryption(self):
+        group = self.testRegIP.reg_group("testing-group", "testing description", version=1)
+        machine = group.add_machine("m1", "machine description", [])
+        app = group.add_app("app1", "app description")
+        group_secret = group.view()['secret']
+        machine_secret = machine.view()['secret']
+        app_secret = app.view()['secret']
+
+        raw_group_secret = lambda name: self.testRegIP.get_db().get_collection("conf").find_one({"group": name})['secret']
+        raw_machine_secret = lambda name: self.testRegIP.get_db().get_collection("machines").find_one({"name": name})['secret']
+        raw_app_secret = lambda name: self.testRegIP.get_db().get_collection("applications").find_one({"name": name})['secret']
+
+        # v1: secrets stored in plaintext
+        self.assertEqual(raw_group_secret("testing-group"), group_secret)
+        self.assertEqual(raw_machine_secret("m1"), machine_secret)
+        self.assertEqual(raw_app_secret("app1"), app_secret)
+
+        # a fully-legacy machine document (plaintext secret, no signed ip data)
+        self.testRegIP.get_db().get_collection("machines").insert_one({
+            "group": "testing-group", "name": "m-legacy", "description": "legacy",
+            "tags": [], "ip": "9.9.9.9", "secret": "LEGACYSECRETLEGACYSECRETLEGACY12",
+        })
+
+        group.upgrade_from_v1()
+
+        # upgrade applies ALL v2-era changes to legacy machines: encrypted
+        # secret plus stamped last_update/seq/signature
+        legacy = self.testRegIP.group("testing-group").machine("m-legacy")
+        self.assertNotEqual(raw_machine_secret("m-legacy"), "LEGACYSECRETLEGACYSECRETLEGACY12")
+        self.assertEqual(legacy.view()['secret'], "LEGACYSECRETLEGACYSECRETLEGACY12")
+        self.assertEqual(legacy.view()['seq'], 1)
+        self.assertEqual(legacy.ip_signature_status(), 'valid')
+        # machines that already carry signed ip data keep it valid
+        self.assertEqual(machine.ip_signature_status(), 'valid')
+
+        # v2: secrets encrypted at rest, views still return the original secret
+        self.assertNotEqual(raw_group_secret("testing-group"), group_secret)
+        self.assertNotEqual(raw_machine_secret("m1"), machine_secret)
+        self.assertNotEqual(raw_app_secret("app1"), app_secret)
+        self.assertEqual(group.view()['secret'], group_secret)
+        self.assertEqual(machine.view()['secret'], machine_secret)
+        self.assertEqual(app.view()['secret'], app_secret)
+        # re-loaded objects decrypt as well
+        self.assertEqual(self.testRegIP.group("testing-group").view()['secret'], group_secret)
+        self.assertEqual(self.testRegIP.group("testing-group").machine("m1").view()['secret'], machine_secret)
+        self.assertEqual(self.testRegIP.group("testing-group").app("app1").view()['secret'], app_secret)
+
+        # refreshed secrets stay encrypted at rest and decrypted on read
+        new_machine_secret = machine.refresh_secret().view()['secret']
+        self.assertNotEqual(new_machine_secret, machine_secret)
+        self.assertEqual(len(new_machine_secret), 32)
+        self.assertNotEqual(raw_machine_secret("m1"), new_machine_secret)
+
+        # machines/apps created in a v2 group are encrypted from the start
+        g2 = self.testRegIP.reg_group("testing-group-2", "testing description", version=2)
+        g2_secret = g2.view()['secret']
+        self.assertEqual(len(g2_secret), 32)
+        self.assertNotEqual(raw_group_secret("testing-group-2"), g2_secret)
+        m2_secret = g2.add_machine("m2", "machine description", []).view()['secret']
+        self.assertEqual(len(m2_secret), 32)
+        self.assertNotEqual(raw_machine_secret("m2"), m2_secret)
+        a2_secret = g2.add_app("app2", "app description").view()['secret']
+        self.assertEqual(len(a2_secret), 32)
+        self.assertNotEqual(raw_app_secret("app2"), a2_secret)
+
+        # v2 group operations require the encrypt token
+        no_token = RegMyIP.from_connection_str(os.getenv('mongo_conn_str'), self.testRegIP.dbname)
+        try:
+            with self.assertRaises(Exception):
+                no_token.group("testing-group").machine("m1")
+        finally:
+            no_token.get_client().close()
+
+    def test_machine_ip_signature(self):
+        group = self.testRegIP.reg_group("testing-group", "testing description")
+        machine = group.add_machine("m1", "machine description", [f"used-by: app1"])
+        app = group.add_app("app1", "app description")
+
+        # created machines carry a valid signature over group/name/ip/last_update/seq
+        view = machine.view()
+        self.assertIn('last_update', view)
+        self.assertIn('signature', view)
+        self.assertEqual(view['seq'], 1)
+        self.assertTrue(machine.verify_ip_signature())
+        self.assertEqual(machine.ip_signature_status(), 'valid')
+
+        # updating the ip refreshes last_update, increments seq and keeps the signature valid
+        machine.edit_machine_ip("1.2.3.4")
+        new_view = machine.view()
+        self.assertEqual(new_view['ip'], "1.2.3.4")
+        self.assertEqual(new_view['seq'], 2)
+        self.assertNotEqual(new_view['signature'], view['signature'])
+        self.assertTrue(machine.verify_ip_signature())
+
+        # refreshing the secret re-creates the signature with the new key, seq unchanged
+        machine.refresh_secret()
+        self.assertEqual(machine.view()['seq'], 2)
+        self.assertTrue(machine.verify_ip_signature())
+
+        # tampering with the stored ip is detected and excluded from app ip lists
+        self.testRegIP.get_db().get_collection("machines").update_one(
+            {"group": "testing-group", "name": "m1"},
+            {"$set": {"ip": "6.6.6.6"}}
+        )
+        self.assertEqual(machine.ip_signature_status(), 'invalid')
+        self.assertFalse(machine.verify_ip_signature())
+        app.update_app_ips()
+        self.assertEqual(app.ips().view()['ips'], {}, "Assume tampered machine is excluded from the ip list")
+
+        # the next legitimate update heals the record
+        machine.edit_machine_ip("7.8.9.1")
+        self.assertTrue(machine.verify_ip_signature())
+        self.assertEqual(machine.view()['seq'], 3)
+        self.assertEqual([v['ip'] for v in app.ips().view()['ips'].values()], ["7.8.9.1"])
 
 
 if __name__ == '__main__':
