@@ -167,21 +167,23 @@ reg-my-ip-server          # serves on 0.0.0.0:8000
 
 #### HTTP API
 
+All endpoints are served under `/api/v1/...`; the un-prefixed `/api/...` paths are kept as legacy aliases for existing programs (same handlers). `/api/v2/...` is planned.
+
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/my-ip` | Return the caller's IP as seen by the server |
-| GET | `/api/group/{group}/machine/{machine}/token/{token}/ip/{ip}` | Register an explicit IP for a machine (token = machine secret) |
-| GET | `/api/group/{group}/machine/{machine}/token/{token}/my-ip` | Register the caller's own IP for a machine |
-| GET | `/api/group/{group}/app/{app}/token/{token}` | Fetch the application's IP list (token = application secret); supports `If-None-Match`/`ETag` for cheap polling |
+| GET | `/api/v1/my-ip` | Return the caller's IP as seen by the server |
+| GET | `/api/v1/group/{group}/machine/{machine}/token/{token}/ip/{ip}` | Register an explicit IP for a machine (token = machine secret) |
+| GET | `/api/v1/group/{group}/machine/{machine}/token/{token}/my-ip` | Register the caller's own IP for a machine |
+| GET | `/api/v1/group/{group}/app/{app}/token/{token}` | Fetch the application's IP list (token = application secret); supports `If-None-Match`/`ETag` for cheap polling |
 
 Typical flow:
 
 ```shell
 # On each machine, e.g. from cron — self-register the current public IP
-curl "https://reg.example.com/api/group/my-group/machine/web01/token/<machine-secret>/my-ip"
+curl "https://reg.example.com/api/v1/group/my-group/machine/web01/token/<machine-secret>/my-ip"
 
 # From an application — fetch the current machine IPs (cache with ETag)
-curl "https://reg.example.com/api/group/my-group/app/backup-app/token/<app-secret>"
+curl "https://reg.example.com/api/v1/group/my-group/app/backup-app/token/<app-secret>"
 ```
 
 Example IP-list response:

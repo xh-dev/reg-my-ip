@@ -12,6 +12,9 @@ reg = RegMyIP.from_connection_str(os.getenv("mongo_conn_str"), os.getenv("db_nam
 # TRUSTED_HOSTS should be a comma-separated string of trusted proxy IPs.
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=os.getenv("TRUSTED_HOSTS", "*"))
 
+# v1 API. The un-prefixed /api/... paths are kept as legacy aliases of /api/v1/...
+# (same handler registered on both routes). /api/v2/... will be added later.
+@app.get("/api/v1/group/{group_name}/machine/{machine_name}/token/{token}/ip/{ip}")
 @app.get("/api/group/{group_name}/machine/{machine_name}/token/{token}/ip/{ip}")
 def register_machine_ip(group_name: str, machine_name: str, token: str, ip: str, response: Response):
     if reg.group_exists(group_name) == False:
@@ -35,16 +38,19 @@ def register_machine_ip(group_name: str, machine_name: str, token: str, ip: str,
                 return Response(status_code=status.HTTP_400_BAD_REQUEST)
             return {"machine": view['name'], "group": view['group'], "ip": view['ip']}
 
+@app.get("/api/v1/group/{group_name}/machine/{machine_name}/token/{token}/my-ip")
 @app.get("/api/group/{group_name}/machine/{machine_name}/token/{token}/my-ip")
 def register_machine_ip_with_request_ip(group_name: str, machine_name: str, token: str, request: Request):
     client_ip = request.client.host
     return register_machine_ip(group_name, machine_name, token, client_ip, response=Response())
 
+@app.get("/api/v1/my-ip")
 @app.get("/api/my-ip")
 def get_my_ip(request: Request):
     client_ip = request.client.host
     return {"ip": client_ip}
 
+@app.get("/api/v1/group/{group_name}/app/{app_name}/token/{token}")
 @app.get("/api/group/{group_name}/app/{app_name}/token/{token}")
 def get_app_info(group_name: str, app_name: str, token: str, request: Request):
     if reg.group_exists(group_name) == False:
