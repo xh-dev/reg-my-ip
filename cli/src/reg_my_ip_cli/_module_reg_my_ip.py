@@ -21,9 +21,9 @@ def _print_json(data):
 def _update_ip_v2(args):
     """Client side of the v2 register-ip flow: build the signed payload and
     optionally send it. Uses only the machine secret, no database access."""
-    secret = os.getenv("machine_secret")
+    secret = args.secret or os.getenv("machine_secret")
     if secret is None:
-        print("Error: environment variable [machine_secret] is not set")
+        print("Error: no machine secret, pass --secret or set the [machine_secret] environment variable")
         exit(1)
     try:
         ipaddress.ip_address(args.ip)
@@ -71,8 +71,8 @@ def exec():
             "  ENCRYPT_TOKEN         encryption token for group/machine/app secrets at rest\n"
             "                        (required for group create and all version-2 group operations;\n"
             "                        generate with `reg-my-ip token`)\n"
-            "  machine_secret        machine secret used by `update-ip-v2` to sign the request\n"
-            "                        (never passed on the command line)"
+            "  machine_secret        fallback machine secret for `update-ip-v2` when --secret\n"
+            "                        is not passed (keeps the secret out of the command line)"
         ),
     )
     subparsers = parser.add_subparsers(dest="top_command", required=True, help="Sub-command help")
@@ -167,8 +167,8 @@ def exec():
     # Token command
     subparsers.add_parser("token", help="Generate a new ENCRYPT_TOKEN for the server")
 
-    # v2 ip registration commands (client side: no database access needed, the
-    # machine secret is read from the `machine_secret` environment variable)
+    # v2 ip registration commands (client side: no database access needed; the
+    # machine secret comes from --secret or the `machine_secret` env variable)
     parser_uip = subparsers.add_parser("update-ip-v2", help="Register a machine ip through the v2 API")
     uip_subparsers = parser_uip.add_subparsers(dest="action", required=True)
 
@@ -177,11 +177,13 @@ def exec():
     u_send.add_argument("ip", help="The ip address to register")
     u_send.add_argument("--group", "-g", help="Group name", required=True)
     u_send.add_argument("--machine", "-m", help="Machine name", required=True)
+    u_send.add_argument("--secret", "-s", help="Machine secret (falls back to the machine_secret environment variable; prefer the env variable on shared hosts, command lines leak into shell history)")
 
     u_payload = uip_subparsers.add_parser("payload", help="Generate the signed request payload (expires after the 30s message TTL)")
     u_payload.add_argument("ip", help="The ip address to register")
     u_payload.add_argument("--group", "-g", help="Group name", required=True)
     u_payload.add_argument("--machine", "-m", help="Machine name", required=True)
+    u_payload.add_argument("--secret", "-s", help="Machine secret (falls back to the machine_secret environment variable; prefer the env variable on shared hosts, command lines leak into shell history)")
     u_payload.add_argument("--curl", action="store_true", help="Wrap the payload in a curl calling template")
     u_payload.add_argument("--host", default="{host}", help="Server base url used in the curl template (defaults to a {host} placeholder)")
 

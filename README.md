@@ -115,7 +115,7 @@ All components read configuration from environment variables (the CLI and server
 | `ENCRYPT_TOKEN` | cli, server | Encryption token used to encrypt/decrypt the group, machine & app secrets of version-2 groups at rest (generate with `reg-my-ip token`) |
 | `TRUSTED_HOSTS` | server | Comma-separated trusted proxy IPs for `X-Forwarded-For` handling. Defaults to `127.0.0.1` (local proxy only); deployments behind a trusted edge proxy must set it explicitly |
 | `MACHINE_IP_MAX_AGE_SECONDS` | server | Machine IPs whose signed `last_update` is older than this are flagged `stale: true` when served (default `86400`) |
-| `machine_secret` | cli | Machine secret used by `update-ip-v2` to sign the register-ip request (kept out of the command line) |
+| `machine_secret` | cli | Fallback machine secret for `update-ip-v2` when `--secret` is not passed (keeps the secret out of shell history) |
 
 ## Usage
 
@@ -157,10 +157,17 @@ reg-my-ip db app -g my-group backup-app delete
 reg-my-ip token                                          # generate a new ENCRYPT_TOKEN for the server
 
 # v2 ip registration (client side — needs only the machine secret, no database)
-export machine_secret="<machine secret from: db machine ... show>"
-reg-my-ip update-ip-v2 send https://reg.example.com 1.2.3.4 -g my-group -m web01   # sign + send + print decrypted response
-reg-my-ip update-ip-v2 payload 1.2.3.4 -g my-group -m web01                        # print the signed request body (expires after 30 s)
-reg-my-ip update-ip-v2 payload 1.2.3.4 -g my-group -m web01 --curl --host https://reg.example.com   # ready-to-run curl command
+reg-my-ip update-ip-v2 send https://reg.example.com 1.2.3.4 -g my-group -m web01 --secret "<machine secret>"   # sign + send + print decrypted response
+reg-my-ip update-ip-v2 payload 1.2.3.4 -g my-group -m web01 --secret "<machine secret>"                        # print the signed request body (expires after 30 s)
+reg-my-ip update-ip-v2 payload 1.2.3.4 -g my-group -m web01 --secret "<machine secret>" --curl --host https://reg.example.com   # ready-to-run curl command
+# --secret can be omitted when the machine_secret environment variable is set (keeps the secret out of shell history)
+```
+
+For machines without Python, [`scripts/update-ip-v2.sh`](./scripts/update-ip-v2.sh) performs the same signed v2 registration with nothing but bash, curl and openssl (supports the literal ip `my-ip` for the two-step discovery flow):
+
+```shell
+machine_secret="<machine secret>" ./scripts/update-ip-v2.sh https://reg.example.com my-group web01 my-ip
+./scripts/update-ip-v2.sh https://reg.example.com my-group web01 1.2.3.4 "<machine secret>"
 ```
 
 It can also be run without installing the console script:

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "reg_my_ip_cli"
-version = "1.0.0"
+version = "1.0.1"
 description = "Command-line tool for managing reg-my-ip groups, machines and applications"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -205,8 +205,8 @@ class OperatorScenarioTest(unittest.TestCase):
         code, _ = http("GET", f"{self.base}/api/v1/group/grp-upgrade/machine/m-up-1/token/{SECRETS['m-up-1']}/ip/10.0.1.2")
         self.assertEqual(code, 200)
         # v2 group through the CLI client command against the live server
-        os.environ["machine_secret"] = SECRETS["m-up-1"]
-        sent = json.loads(cli("update-ip-v2", "send", self.base, "10.0.1.3", "-g", "grp-upgrade", "-m", "m-up-1"))
+        sent = json.loads(cli("update-ip-v2", "send", self.base, "10.0.1.3",
+                              "-g", "grp-upgrade", "-m", "m-up-1", "--secret", SECRETS["m-up-1"]))
         self.assertEqual(sent, {"group": "grp-upgrade", "machine": "m-up-1", "ip": "10.0.1.3",
                                 "last_update": sent["last_update"]})
         self.assertEqual(self.machine_doc("m-up-1")["ip"], "10.0.1.3")
