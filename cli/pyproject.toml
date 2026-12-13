@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "reg_my_ip_cli"
-version = "0.0.3"
+version = "1.0.0"
 description = "Command-line tool for managing reg-my-ip groups, machines and applications"
 readme = "README.md"
 requires-python = ">=3.11"
 classifiers = [ "Programming Language :: Python :: 3", "Operating System :: OS Independent",]
 license = "GPL-3.0-only"
 license-files = [ "LICEN[CS]E*",]
-dependencies = [ "j-vault-http-client-xethhung12 >= 0.1.1", "reg-my-ip-core>=0.0.23",]
+dependencies = [ "j-vault-http-client-xethhung12 >= 0.1.1", "reg-my-ip-core>=1.0.0",]
 [[project.authors]]
 name = "Xeth Hung"
 email = "admin@xethh.me"

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "reg_my_ip_server"
-version = "0.0.3"
+version = "1.0.0"
 authors = [
   { name="Xeth Hung", email="admin@xethh.me" },
 ]
@@ -20,7 +20,7 @@ license = "GPL-3.0-only"
 license-files = ["LICEN[CS]E*"]
 dependencies = [
     "j-vault-http-client-xethhung12 >= 0.1.1",
-    "reg-my-ip-core>= 0.0.23",
+    "reg-my-ip-core>= 1.0.0",
     "fastapi",
     "uvicorn[standard]"
 ]

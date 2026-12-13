@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "reg-my-ip-core"
-version = "0.0.23"
+version = "1.0.0"
 description = "Core library for reg-my-ip: MongoDB-backed registry of machines with dynamic IPs"
 readme = "README.md"
 requires-python = ">=3.11"
