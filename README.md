@@ -115,6 +115,7 @@ All components read configuration from environment variables (the CLI and server
 | `ENCRYPT_TOKEN` | cli, server | Encryption token used to encrypt/decrypt the group, machine & app secrets of version-2 groups at rest (generate with `reg-my-ip token`) |
 | `TRUSTED_HOSTS` | server | Comma-separated trusted proxy IPs for `X-Forwarded-For` handling. Defaults to `127.0.0.1` (local proxy only); deployments behind a trusted edge proxy must set it explicitly |
 | `MACHINE_IP_MAX_AGE_SECONDS` | server | Machine IPs whose signed `last_update` is older than this are flagged `stale: true` when served (default `86400`) |
+| `machine_secret` | cli | Machine secret used by `update-ip-v2` to sign the register-ip request (kept out of the command line) |
 
 ## Usage
 
@@ -154,6 +155,12 @@ reg-my-ip db app -g my-group backup-app delete
 
 # Tokens
 reg-my-ip token                                          # generate a new ENCRYPT_TOKEN for the server
+
+# v2 ip registration (client side — needs only the machine secret, no database)
+export machine_secret="<machine secret from: db machine ... show>"
+reg-my-ip update-ip-v2 send https://reg.example.com 1.2.3.4 -g my-group -m web01   # sign + send + print decrypted response
+reg-my-ip update-ip-v2 payload 1.2.3.4 -g my-group -m web01                        # print the signed request body (expires after 30 s)
+reg-my-ip update-ip-v2 payload 1.2.3.4 -g my-group -m web01 --curl --host https://reg.example.com   # ready-to-run curl command
 ```
 
 It can also be run without installing the console script:
@@ -273,6 +280,7 @@ print(app.ips().view())
 Each sub-project has its own `README.md` with build/versioning details ([core](./core/README.md), [cli](./cli/README.md), [server](./server/README.md)).
 
 - Run core tests: `python core/test/test_module.py` (also executed by `core/build.sh`)
+- Run the end-to-end operator scenario (temp MongoDB container + live server): `./tests/run-operator-scenario.sh` — see [tests/README.md](./tests/README.md)
 - Build a package: `./<project>/build.sh`
 - Build and publish to PyPI: `./<project>/build-and-deploy.sh`
 - Version bumps are managed with [`xh-py-project-versioning`](https://github.com/xh-dev/xh-py-project-versioning)

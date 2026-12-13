@@ -1,9 +1,13 @@
 from reg_my_ip_core import RegMyIP
+from reg_my_ip_core.message_tools import encrypt_command, decrypt_message
 import os
 import base64
+import ipaddress
 import secrets
 import argparse
 import json
+import urllib.request
+import urllib.error
 
 def _print_json(data):
     """Helper to pretty-print dictionary data."""
@@ -13,16 +17,62 @@ def _print_json(data):
     # A simple way to handle non-serializable BSON types like ObjectId
     print(json.dumps(data, indent=2, default=str))
 
+
+def _update_ip_v2(args):
+    """Client side of the v2 register-ip flow: build the signed payload and
+    optionally send it. Uses only the machine secret, no database access."""
+    secret = os.getenv("machine_secret")
+    if secret is None:
+        print("Error: environment variable [machine_secret] is not set")
+        exit(1)
+    try:
+        ipaddress.ip_address(args.ip)
+    except ValueError:
+        print(f"Error: IP[{args.ip}] not valid")
+        exit(1)
+
+    target = {"group": args.group, "kind": "machine", "name": args.machine}
+    body = {"target": target, "message": encrypt_command(secret, "register-ip", target, {"ip": args.ip})}
+
+    if args.action == "payload":
+        if args.curl:
+            print(f"curl -X POST -H 'Content-Type: application/json' -d '{json.dumps(body)}' {args.host.rstrip('/')}/api/v2/command")
+        else:
+            _print_json(body)
+        return
+
+    # send
+    request = urllib.request.Request(
+        args.host.rstrip('/') + "/api/v2/command",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request) as response:
+            response_body = json.loads(response.read())
+    except urllib.error.HTTPError as e:
+        print(f"Error: server responded with status {e.code}")
+        exit(1)
+    except urllib.error.URLError as e:
+        print(f"Error: cannot reach server: {e.reason}")
+        exit(1)
+    # the response is encrypted with the same machine secret
+    _print_json(decrypt_message(secret, response_body["message"]))
+
+
 def exec():
     parser = argparse.ArgumentParser(
         description="Manage IP configurations with reg-my-ip.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "required environment variables:\n"
-            "  mongo_conn_str        MongoDB connection string\n"
+            "environment variables:\n"
+            "  mongo_conn_str        MongoDB connection string (required for `db` commands)\n"
             "  ENCRYPT_TOKEN         encryption token for group/machine/app secrets at rest\n"
             "                        (required for group create and all version-2 group operations;\n"
-            "                        generate with `reg-my-ip token`)"
+            "                        generate with `reg-my-ip token`)\n"
+            "  machine_secret        machine secret used by `update-ip-v2` to sign the request\n"
+            "                        (never passed on the command line)"
         ),
     )
     subparsers = parser.add_subparsers(dest="top_command", required=True, help="Sub-command help")
@@ -117,11 +167,33 @@ def exec():
     # Token command
     subparsers.add_parser("token", help="Generate a new ENCRYPT_TOKEN for the server")
 
+    # v2 ip registration commands (client side: no database access needed, the
+    # machine secret is read from the `machine_secret` environment variable)
+    parser_uip = subparsers.add_parser("update-ip-v2", help="Register a machine ip through the v2 API")
+    uip_subparsers = parser_uip.add_subparsers(dest="action", required=True)
+
+    u_send = uip_subparsers.add_parser("send", help="Send the register-ip command to a reg-my-ip server")
+    u_send.add_argument("host", help="Server base url, e.g. https://reg.example.com")
+    u_send.add_argument("ip", help="The ip address to register")
+    u_send.add_argument("--group", "-g", help="Group name", required=True)
+    u_send.add_argument("--machine", "-m", help="Machine name", required=True)
+
+    u_payload = uip_subparsers.add_parser("payload", help="Generate the signed request payload (expires after the 30s message TTL)")
+    u_payload.add_argument("ip", help="The ip address to register")
+    u_payload.add_argument("--group", "-g", help="Group name", required=True)
+    u_payload.add_argument("--machine", "-m", help="Machine name", required=True)
+    u_payload.add_argument("--curl", action="store_true", help="Wrap the payload in a curl calling template")
+    u_payload.add_argument("--host", default="{host}", help="Server base url used in the curl template (defaults to a {host} placeholder)")
+
     args = parser.parse_args()
 
     if args.top_command == "token":
         # 32 random bytes, url-safe base64 encoded; no database access needed
         print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
+        return
+
+    if args.top_command == "update-ip-v2":
+        _update_ip_v2(args)
         return
 
     reg = RegMyIP.from_connection_str(os.getenv("mongo_conn_str"), "reg-my-ip", os.getenv("ENCRYPT_TOKEN"))
@@ -203,3 +275,5 @@ def exec():
     except Exception as e:
         print(f"Error: {e}")
         exit(1)
+    finally:
+        reg.get_client().close()
